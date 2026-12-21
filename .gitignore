@@ -1,0 +1,6 @@
+secrets.env
+*.p8
+*.jks
+*.keystore
+key.properties
+.DS_Store

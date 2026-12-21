@@ -1,0 +1,62 @@
+# À copier dans chaque app : .github/workflows/release.yml
+# Bouton : onglet Actions > "Publier" > Run workflow.
+# Adaptez les 2 identifiants de votre app (ios-bundle-id, android-package-name).
+name: Publier
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Type de version"
+        type: choice
+        options: [patch, minor, major, build]
+        default: patch
+      platforms:
+        description: "Plateformes"
+        type: choice
+        options: [both, ios, android]
+        default: both
+      android-track:
+        description: "Piste Google Play"
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: internal
+      ios-destination:
+        description: "Destination iOS"
+        type: choice
+        options: [testflight, appstore]
+        default: testflight
+
+# Une seule publication à la fois par app
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # pour committer la version et pousser le tag
+
+jobs:
+  release:
+    uses: ashigue/app-hub/.github/workflows/release.yml@v1
+    with:
+      bump: ${{ inputs.bump }}
+      platforms: ${{ inputs.platforms }}
+      android-track: ${{ inputs.android-track }}
+      ios-destination: ${{ inputs.ios-destination }}
+      ios-bundle-id: com.example.monapp          # <-- à adapter
+      android-package-name: com.example.monapp   # <-- à adapter
+      # android-release-status: draft           # tant que l'app n'a jamais été publiée sur Play
+      # app-path: apps/mon_app                  # si l'app n'est pas à la racine du dépôt
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}

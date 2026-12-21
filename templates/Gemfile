@@ -1,0 +1,4 @@
+# À la racine de l'app Flutter (à côté de pubspec.yaml)
+source "https://rubygems.org"
+
+gem "fastlane"

@@ -1,0 +1,126 @@
+# Checklist des secrets et mise en place
+
+Tous les secrets se posent **dans le dépôt de votre app** (jamais dans le hub). Le hub ne contient ni secret, ni identifiant d'app.
+
+## Étape 0 : choisir comment appeler le hub
+
+- **Le plus simple** : appelez directement `ashigue/app-hub/.github/workflows/release.yml@v1` (c'est ce que fait le modèle dans `templates/`).
+- **Pour garder la main sur les mises à jour** : forkez le dépôt, posez votre propre tag `v1` et remplacez `ashigue/app-hub` par `VOTRE_COMPTE/app-hub` dans le workflow appelant. Si votre fork est privé : **Settings → Actions → General → Access** → « Accessible from repositories owned by the user VOTRE_COMPTE ».
+- Pour un maximum de sécurité, épinglez un commit précis (`@<sha>`) plutôt qu'un tag.
+
+---
+
+## Étape 1 : Apple (commun à toutes les apps)
+
+### 1a. Clé API App Store Connect — 3 secrets
+
+- [ ] App Store Connect → **Utilisateurs et accès → Intégrations → App Store Connect API** → Clés d'équipe → **Générer** (rôle **App Manager**).
+- [ ] Télécharger le fichier `AuthKey_XXXXXX.p8` (**téléchargeable une seule fois**, rangez-le bien).
+- [ ] Noter le **Key ID** et l'**Issuer ID** (affiché en haut de la page).
+
+| Secret | Valeur |
+|---|---|
+| `ASC_KEY_ID` | Key ID (ex. `ABC123XYZ`) |
+| `ASC_ISSUER_ID` | Issuer ID (UUID) |
+| `ASC_KEY_P8_BASE64` | `base64 -i AuthKey_XXXXXX.p8 \| tr -d '\n'` |
+
+### 1b. Team ID — 1 secret
+
+- [ ] developer.apple.com → **Account → Membership details** → Team ID.
+
+| Secret | Valeur |
+|---|---|
+| `APPLE_TEAM_ID` | ex. `AB12CD34EF` |
+
+### 1c. match (certificats + profils partagés) — 3 secrets
+
+match range le certificat de distribution et les profils dans un **dépôt Git privé chiffré**, réutilisé par toutes les apps.
+
+- [ ] Créer un dépôt GitHub **privé vide**, ex. `VOTRE_COMPTE/certificates`.
+- [ ] Choisir une **phrase de passe match** (elle chiffre le dépôt, gardez-la dans un gestionnaire de mots de passe).
+- [ ] Créer un **token GitHub fine-grained** avec accès *Contents: Read* au seul dépôt `certificates`.
+- [ ] Sur votre Mac, dans le dossier `ios/` d'une app (une fois par app, pour créer son profil) :
+  ```bash
+  bundle install
+  bundle exec fastlane match appstore \
+    --app_identifier com.example.monapp \
+    --git_url https://github.com/VOTRE_COMPTE/certificates.git
+  ```
+  La première fois, match crée le certificat de distribution ; ensuite il ne crée que le profil de l'app.
+  ⚠️ Apple limite le nombre de certificats de distribution. Si vous en avez déjà un que vous voulez garder, utilisez `fastlane match import` à la place.
+
+| Secret | Valeur |
+|---|---|
+| `MATCH_GIT_URL` | `https://github.com/VOTRE_COMPTE/certificates.git` |
+| `MATCH_PASSWORD` | la phrase de passe match |
+| `MATCH_GIT_BASIC_AUTHORIZATION` | `printf 'VOTRE_COMPTE:TOKEN' \| base64` |
+
+---
+
+## Étape 2 : Google Play
+
+### 2a. Compte de service (commun à toutes les apps) — 1 secret
+
+- [ ] Google Cloud Console → créer (ou choisir) un projet → activer **Google Play Android Developer API**.
+- [ ] **IAM → Comptes de service → Créer** → puis **Clés → Ajouter une clé → JSON** (fichier téléchargé).
+- [ ] Play Console → **Utilisateurs et autorisations → Inviter un utilisateur** → l'e-mail du compte de service → donner l'accès aux apps (au minimum « Publier des versions » sur les pistes de test et de production).
+- [ ] Les droits peuvent mettre jusqu'à 24 h à être actifs.
+
+| Secret | Valeur |
+|---|---|
+| `PLAY_SERVICE_ACCOUNT_JSON` | contenu complet du fichier JSON |
+
+### 2b. Keystore d'envoi (par app) — 4 secrets
+
+Si l'app est déjà sur Play, **réutilisez le keystore existant** (la clé d'importation / upload key). Sinon, créez-en un :
+```bash
+keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+```
+
+- [ ] Intégrer `signing-snippet.gradle.kts` dans `android/app/build.gradle.kts`.
+- [ ] Ajouter `android/key.properties` et `*.jks` au `.gitignore`.
+
+| Secret | Valeur |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | `base64 -i upload-keystore.jks \| tr -d '\n'` |
+| `ANDROID_KEYSTORE_PASSWORD` | mot de passe du keystore |
+| `ANDROID_KEY_ALIAS` | ex. `upload` |
+| `ANDROID_KEY_PASSWORD` | mot de passe de la clé |
+
+- [ ] **App jamais publiée sur Play** : le tout premier AAB doit être envoyé à la main dans la Play Console, et `android-release-status: draft` tant que la fiche n'est pas validée.
+
+---
+
+## Étape 3 : ajouter les secrets
+
+**Le plus rapide (8 secrets communs, toutes les apps d'un coup)** : remplissez `secrets.env` comme indiqué en tête de `scripts/set-shared-secrets.sh`, puis :
+```bash
+./set-shared-secrets.sh VOTRE_COMPTE/app1 VOTRE_COMPTE/app2 VOTRE_COMPTE/app3
+```
+
+**Les 4 secrets Android par app** :
+```bash
+gh secret set ANDROID_KEYSTORE_BASE64 --repo VOTRE_COMPTE/app1 --body "$(base64 -i upload-keystore.jks | tr -d '\n')"
+gh secret set ANDROID_KEYSTORE_PASSWORD --repo VOTRE_COMPTE/app1
+gh secret set ANDROID_KEY_ALIAS --repo VOTRE_COMPTE/app1 --body upload
+gh secret set ANDROID_KEY_PASSWORD --repo VOTRE_COMPTE/app1
+```
+(sans `--body`, `gh` demande la valeur sans l'afficher)
+
+**À la main** : dépôt de l'app → **Settings → Secrets and variables → Actions → New repository secret**.
+
+---
+
+## Étape 4 : brancher une app
+
+- [ ] Copier le contenu de `templates/` à la racine de l'app ; dans `.github/workflows/release.yml`, adapter `ios-bundle-id` et `android-package-name`.
+- [ ] Vérifier que `pubspec.yaml` a bien une ligne `version: x.y.z+n`.
+- [ ] Vérifier que le numéro de build dans `pubspec.yaml` est **≥ au dernier envoyé** sur chaque store (sinon Play/Apple refusent).
+- [ ] Si la branche principale est protégée : autoriser `github-actions[bot]` à pousser, sinon l'étape commit + tag échouera (les apps seront quand même envoyées).
+- [ ] Premier essai conseillé : `platforms: android`, piste `internal` ; puis `ios` vers `testflight`.
+
+## Limites connues
+
+- iOS : une seule cible signée (`Runner`). Une app avec extension (widget, notification service) demande d'ajouter ses bundle ids à `match` et à `update_code_signing_settings`.
+- Les métadonnées et captures des stores ne sont pas envoyées : seuls les binaires partent.
+- Apple exige Xcode 26 / SDK iOS 26 depuis le 28 avril 2026 : le hub utilise le runner `macos-26` avec la dernière Xcode stable.

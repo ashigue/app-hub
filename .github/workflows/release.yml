@@ -1,0 +1,283 @@
+# Workflow réutilisable du hub : version + build + publication iOS / Android.
+# Chaque app l'appelle depuis son propre workflow (voir app-template/.github/workflows/release.yml).
+#
+# Ordre : 1) calcul de la nouvelle version (sans rien pousser)
+#         2) build + envoi Android et iOS en parallèle
+#         3) seulement si tout a réussi : commit du pubspec.yaml + tag vX.Y.Z+N
+name: Release (hub)
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        description: "patch | minor | major | build (build = seul le numéro de build change)"
+        type: string
+        default: patch
+      platforms:
+        description: "both | ios | android"
+        type: string
+        default: both
+      android-track:
+        description: "internal | alpha | beta | production"
+        type: string
+        default: internal
+      android-release-status:
+        description: "completed | draft (draft obligatoire tant que l'app n'a jamais été publiée)"
+        type: string
+        default: completed
+      ios-destination:
+        description: "testflight | appstore (appstore = envoi en review + publication auto après validation)"
+        type: string
+        default: testflight
+      ios-bundle-id:
+        description: "Bundle ID iOS, ex. com.example.monapp"
+        type: string
+        required: false
+        default: ""
+      android-package-name:
+        description: "Package Android, ex. com.example.monapp"
+        type: string
+        required: false
+        default: ""
+      app-path:
+        description: "Dossier de l'app Flutter dans le dépôt (monorepo). '.' par défaut."
+        type: string
+        default: "."
+      flutter-version:
+        description: "Version de Flutter (vide = dernière stable)"
+        type: string
+        default: ""
+      ios-runner:
+        description: "Runner macOS (Apple exige Xcode 26 / SDK iOS 26 depuis avril 2026)"
+        type: string
+        default: macos-26
+      xcode-version:
+        type: string
+        default: latest-stable
+    secrets:
+      # iOS — clé API App Store Connect + match
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_P8_BASE64:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      MATCH_GIT_URL:
+        required: false
+      MATCH_PASSWORD:
+        required: false
+      MATCH_GIT_BASIC_AUTHORIZATION:
+        required: false
+      # Android — keystore + compte de service Google Play
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      PLAY_SERVICE_ACCOUNT_JSON:
+        required: false
+    outputs:
+      version:
+        description: "Version publiée (ex. 1.4.0+27)"
+        value: ${{ jobs.version.outputs.full }}
+
+jobs:
+  version:
+    name: Calcul de la version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.bump.outputs.name }}
+      build: ${{ steps.bump.outputs.build }}
+      full: ${{ steps.bump.outputs.full }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-path }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Incrémenter la version de pubspec.yaml
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          current=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*//; s/["'\'' ]//g')
+          if [ -z "$current" ]; then echo "::error::Aucune ligne 'version:' dans pubspec.yaml"; exit 1; fi
+          name="${current%%+*}"
+          build="${current#*+}"; [ "$build" = "$current" ] && build=0
+          IFS=. read -r major minor patch <<< "$name"
+          patch="${patch%%-*}"
+          case "$BUMP" in
+            major) major=$((major+1)); minor=0; patch=0 ;;
+            minor) minor=$((minor+1)); patch=0 ;;
+            patch) patch=$((patch+1)) ;;
+            build) ;;
+            *) echo "::error::bump inconnu : $BUMP"; exit 1 ;;
+          esac
+          build=$((build+1))
+          new_name="$major.$minor.$patch"
+          echo "Version : $current -> $new_name+$build"
+          {
+            echo "name=$new_name"
+            echo "build=$build"
+            echo "full=$new_name+$build"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Nouvelle version : \`$new_name+$build\`" >> "$GITHUB_STEP_SUMMARY"
+
+  android:
+    name: Android -> Google Play (${{ inputs.android-track }})
+    needs: version
+    if: inputs.platforms == 'both' || inputs.platforms == 'android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-path }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter-version }}
+          cache: true
+
+      - name: Installer le keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Secret ANDROID_KEYSTORE_BASE64 manquant"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
+          cat > android/key.properties <<EOF
+          storeFile=$RUNNER_TEMP/upload-keystore.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Build de l'App Bundle
+        run: |
+          flutter pub get
+          flutter build appbundle --release \
+            --build-name=${{ needs.version.outputs.name }} \
+            --build-number=${{ needs.version.outputs.build }}
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ${{ inputs.app-path }}
+
+      - name: Envoi sur Google Play (fastlane)
+        working-directory: ${{ inputs.app-path }}/android
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          ANDROID_PACKAGE_NAME: ${{ inputs.android-package-name }}
+          PLAY_TRACK: ${{ inputs.android-track }}
+          PLAY_RELEASE_STATUS: ${{ inputs.android-release-status }}
+          AAB_PATH: ${{ github.workspace }}/${{ inputs.app-path }}/build/app/outputs/bundle/release/app-release.aab
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play.json"
+          export PLAY_JSON_KEY_PATH="$RUNNER_TEMP/play.json"
+          bundle exec fastlane android deploy
+
+      - name: Nettoyage
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload-keystore.jks" "$RUNNER_TEMP/play.json" android/key.properties
+
+  ios:
+    name: iOS -> ${{ inputs.ios-destination }}
+    needs: version
+    if: inputs.platforms == 'both' || inputs.platforms == 'ios'
+    runs-on: ${{ inputs.ios-runner }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-path }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ inputs.xcode-version }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter-version }}
+          cache: true
+
+      - name: Build Flutter (sans signature) + pod install
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign \
+            --build-name=${{ needs.version.outputs.name }} \
+            --build-number=${{ needs.version.outputs.build }}
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ${{ inputs.app-path }}
+
+      - name: Signature + envoi App Store Connect (fastlane)
+        working-directory: ${{ inputs.app-path }}/ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          IOS_BUNDLE_ID: ${{ inputs.ios-bundle-id }}
+          IOS_DESTINATION: ${{ inputs.ios-destination }}
+        run: bundle exec fastlane ios deploy
+
+  release:
+    name: Commit + tag de la version
+    needs: [version, android, ios]
+    # Tourne si aucune plateforme n'a échoué (une plateforme ignorée = OK)
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-path }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Écrire la version, committer et taguer
+        env:
+          FULL: ${{ needs.version.outputs.full }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin "$BRANCH"
+          sed -i -E "s/^version:.*/version: $FULL/" pubspec.yaml
+          git add pubspec.yaml
+          git commit -m "chore(release): v$FULL [skip ci]"
+          git tag -a "v$FULL" -m "Release v$FULL"
+          git push origin "HEAD:$BRANCH"
+          git push origin "v$FULL"
+          echo "Version **v$FULL** publiée et taguée." >> "$GITHUB_STEP_SUMMARY"
