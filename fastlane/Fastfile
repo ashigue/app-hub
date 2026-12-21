@@ -1,0 +1,109 @@
+# Fastfile du hub — utilisé par TOUTES les apps, rien à copier dans les apps.
+#
+# fastlane est un outil (écrit en Ruby) qui sait parler à App Store Connect et à Google Play.
+# Ce fichier décrit deux « lanes » (des recettes) :
+#   - android deploy : envoie l'App Bundle déjà compilé sur Google Play
+#   - ios deploy     : signe l'app iOS, fabrique l'IPA et l'envoie sur TestFlight ou l'App Store
+#
+# Toutes les valeurs viennent de variables d'environnement posées par le workflow
+# (.github/workflows/release.yml). ENV.fetch("X") lit la variable X et arrête tout
+# avec un message clair si elle est absente.
+
+default_platform(:ios)
+
+platform :android do
+  desc "Envoie l'App Bundle déjà compilé sur Google Play"
+  lane :deploy do
+    upload_to_play_store(
+      package_name: ENV.fetch("ANDROID_PACKAGE_NAME"),
+      json_key: ENV.fetch("PLAY_JSON_KEY_PATH"),
+      aab: ENV.fetch("AAB_PATH"),
+      track: ENV.fetch("PLAY_TRACK"),
+      release_status: ENV.fetch("PLAY_RELEASE_STATUS"),
+      # On n'envoie que le binaire : ni textes de fiche, ni captures d'écran.
+      skip_upload_metadata: true,
+      skip_upload_changelogs: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+end
+
+platform :ios do
+  desc "Signe avec match, compile l'IPA et l'envoie sur TestFlight ou l'App Store"
+  lane :deploy do
+    bundle_id = ENV.fetch("IOS_BUNDLE_ID")
+    team_id   = ENV.fetch("APPLE_TEAM_ID")
+    ios_dir   = ENV.fetch("APP_IOS_DIR") # dossier ios/ de l'app (chemin absolu)
+
+    # Crée un trousseau (keychain) temporaire sur la machine GitHub.
+    setup_ci
+
+    # Connexion à App Store Connect par clé API (pas de mot de passe, pas de 2FA).
+    api_key = app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
+      is_key_content_base64: true
+    )
+
+    # Récupère le certificat et le profil de distribution depuis le dépôt match (lecture seule :
+    # le CI ne crée jamais de certificat). MATCH_PASSWORD est lu automatiquement.
+    match(
+      type: "appstore",
+      app_identifier: bundle_id,
+      team_id: team_id,
+      git_url: ENV.fetch("MATCH_GIT_URL"),
+      git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
+      api_key: api_key,
+      readonly: true
+    )
+
+    # match écrit le nom du profil dans cette variable.
+    profile_name = ENV.fetch("sigh_#{bundle_id}_appstore_profile-name")
+
+    # Passe le projet Xcode en signature manuelle avec ce profil (sur la machine CI seulement,
+    # rien n'est committé).
+    update_code_signing_settings(
+      path: File.join(ios_dir, "Runner.xcodeproj"),
+      use_automatic_signing: false,
+      team_id: team_id,
+      targets: ["Runner"],
+      bundle_identifier: bundle_id,
+      code_sign_identity: "Apple Distribution",
+      profile_name: profile_name
+    )
+
+    # Compile et exporte l'IPA. La version vient de Generated.xcconfig,
+    # écrit juste avant par `flutter build ios --build-name/--build-number`.
+    build_app(
+      workspace: File.join(ios_dir, "Runner.xcworkspace"),
+      scheme: "Runner",
+      configuration: "Release",
+      export_method: "app-store",
+      export_options: { provisioningProfiles: { bundle_id => profile_name } },
+      output_directory: File.join(ios_dir, "build"),
+      clean: false
+    )
+
+    if ENV.fetch("IOS_DESTINATION") == "appstore"
+      # Envoie le build ET le soumet à la review ; publication automatique après validation.
+      upload_to_app_store(
+        api_key: api_key,
+        force: true,
+        skip_metadata: true,
+        skip_screenshots: true,
+        submit_for_review: true,
+        automatic_release: true,
+        run_precheck_before_submit: false,
+        submission_information: { add_id_info_uses_idfa: false }
+      )
+    else
+      # TestFlight : on n'attend pas la fin du traitement Apple (10-30 min) pour libérer la machine.
+      upload_to_testflight(
+        api_key: api_key,
+        skip_waiting_for_build_processing: true
+      )
+    end
+  end
+end

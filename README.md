@@ -10,7 +10,7 @@ Un bouton **« Publier »** dans l'onglet *Actions* de chaque app. Il :
    - **iOS** : IPA signée avec *match* → **TestFlight** ou **App Store** (envoi en review) ;
 3. **seulement si tout a réussi**, committe le nouveau `pubspec.yaml` et pose le tag `v1.3.3+41`.
 
-Si un envoi échoue, rien n'est committé : vous corrigez et relancez avec la même version.
+Avant tout build, le hub vérifie les options et la présence des secrets : une erreur de configuration échoue en quelques secondes, pas après 20 minutes de compilation. Si un envoi échoue, rien n'est committé : vous corrigez et relancez. Le tag pointe sur le commit exact qui a été compilé.
 
 ```
 App (workflow_dispatch "Publier")
@@ -26,12 +26,11 @@ App (workflow_dispatch "Publier")
 | Chemin | Rôle |
 |---|---|
 | `.github/workflows/release.yml` | le workflow réutilisable (le « hub ») |
-| `templates/` | ce qu'il faut copier dans **chaque app** |
-| `templates/.github/workflows/release.yml` | le bouton « Publier » qui appelle le hub |
-| `templates/Gemfile` | fastlane, à la racine de l'app |
-| `templates/ios/fastlane/Fastfile` | lane iOS (identique pour toutes les apps) |
-| `templates/android/fastlane/Fastfile` | lane Android (identique pour toutes les apps) |
+| `fastlane/Fastfile` | les recettes d'envoi iOS et Android (partagées, rien à copier) |
+| `Gemfile` | installe fastlane sur la machine GitHub |
+| `templates/.github/workflows/release.yml` | **le seul fichier à copier dans chaque app** : le bouton « Publier » |
 | `templates/android/app/signing-snippet.gradle.kts` | signature release Android à fusionner |
+| `docs/COMMENT-CA-MARCHE.md` | explication simple, fichier par fichier, du Ruby et du shell |
 | `scripts/set-shared-secrets.sh` | pose les secrets communs sur plusieurs dépôts d'un coup |
 | `docs/SECRETS.md` | **la checklist pas à pas des secrets** |
 
@@ -39,7 +38,7 @@ Aucun secret ni identifiant d'app n'est stocké ici : tout ce qui est propre à 
 
 ## Démarrage rapide
 
-1. **Copiez `templates/`** à la racine de votre app Flutter.
+1. **Copiez `templates/.github/workflows/release.yml`** dans votre app (même chemin). Pas de Ruby ni de fastlane à ajouter dans l'app.
 2. Dans `.github/workflows/release.yml`, **adaptez** :
    - `ios-bundle-id` (ex. `com.example.monapp`) ;
    - `android-package-name` ;
@@ -77,6 +76,8 @@ Conseil pour le premier essai : `platforms: android` + piste `internal`, puis `i
 | `flutter-version` | dernière stable | ex. `3.38.0` |
 | `ios-runner` | `macos-26` | runner macOS |
 | `xcode-version` | `latest-stable` | version de Xcode |
+| `hub-repository` | `ashigue/app-hub` | à changer si vous forkez |
+| `hub-ref` | `v1` | même valeur que dans `uses: ...@` |
 
 Le workflow expose aussi la sortie `version` (ex. `1.3.3+41`) pour enchaîner d'autres jobs.
 
@@ -85,12 +86,12 @@ Le workflow expose aussi la sortie `version` (ex. `1.3.3+41`) pour enchaîner d'
 - Apple exige Xcode 26 / SDK iOS 26 pour tout envoi depuis le 28 avril 2026 : le runner par défaut est `macos-26`.
 - Le numéro de build de `pubspec.yaml` doit être ≥ au dernier envoyé sur chaque store.
 - Une app jamais publiée sur Google Play : le premier AAB s'envoie à la main dans la Play Console.
-- iOS : une seule cible signée (`Runner`). Les extensions (widgets, notifications) demandent d'ajouter leurs bundle IDs à `match` et au Fastfile.
+- iOS : une seule cible signée (`Runner`). Les extensions (widgets, notifications) demandent d'adapter `fastlane/Fastfile` (forkez le hub).
 - Seuls les binaires partent : pas de métadonnées ni de captures d'écran.
 
 ## Utiliser une version figée
 
-Les apps appellent `@v1`. Pour ne dépendre d'aucune mise à jour, forkez ce dépôt ou épinglez un commit précis (`@<sha>`).
+Les apps appellent `@v1`. Pour ne dépendre d'aucune mise à jour, forkez ce dépôt ou épinglez un commit précis (`@<sha>`, et la même valeur dans `hub-ref`). Un fork privé demande en plus un token pour que le workflow puisse lire `fastlane/` : le plus simple est de garder le fork public.
 
 ## Licence
 

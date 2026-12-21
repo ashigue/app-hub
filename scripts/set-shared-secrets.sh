@@ -20,7 +20,12 @@
 set -euo pipefail
 
 [ $# -ge 1 ] || { echo "Usage : $0 owner/repo [owner/repo ...]"; exit 1; }
+[ -f ./secrets.env ] || { echo "secrets.env introuvable dans le dossier courant"; exit 1; }
+command -v gh >/dev/null || { echo "Installez GitHub CLI : brew install gh"; exit 1; }
 set -a; source ./secrets.env; set +a
+for f in "$ASC_KEY_P8_PATH" "$PLAY_JSON_PATH"; do
+  [ -f "$f" ] || { echo "Fichier introuvable : $f"; exit 1; }
+done
 
 b64() { base64 < "$1" | tr -d '\n'; }
 

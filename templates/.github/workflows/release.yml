@@ -1,6 +1,7 @@
-# À copier dans chaque app : .github/workflows/release.yml
+# Le SEUL fichier à copier dans chaque app : .github/workflows/release.yml
 # Bouton : onglet Actions > "Publier" > Run workflow.
 # Adaptez les 2 identifiants de votre app (ios-bundle-id, android-package-name).
+# Pas de Ruby, pas de fastlane, pas de Gemfile dans l'app : tout est dans le hub.
 name: Publier
 
 on:
@@ -47,6 +48,9 @@ jobs:
       android-package-name: com.example.monapp   # <-- à adapter
       # android-release-status: draft           # tant que l'app n'a jamais été publiée sur Play
       # app-path: apps/mon_app                  # si l'app n'est pas à la racine du dépôt
+      # Si vous forkez le hub : changez 'uses:' ci-dessus ET ces deux lignes
+      # hub-repository: VOTRE_COMPTE/app-hub
+      # hub-ref: v1
     secrets:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

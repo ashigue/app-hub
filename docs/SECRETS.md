@@ -4,7 +4,7 @@ Tous les secrets se posent **dans le dépôt de votre app** (jamais dans le hub)
 
 ## Étape 0 : choisir comment appeler le hub
 
-- **Le plus simple** : appelez directement `ashigue/app-hub/.github/workflows/release.yml@v1` (c'est ce que fait le modèle dans `templates/`).
+- **Le plus simple** : appelez directement `ashigue/app-hub/.github/workflows/release.yml@v1` (c'est ce que fait le modèle `templates/.github/workflows/release.yml`).
 - **Pour garder la main sur les mises à jour** : forkez le dépôt, posez votre propre tag `v1` et remplacez `ashigue/app-hub` par `VOTRE_COMPTE/app-hub` dans le workflow appelant. Si votre fork est privé : **Settings → Actions → General → Access** → « Accessible from repositories owned by the user VOTRE_COMPTE ».
 - Pour un maximum de sécurité, épinglez un commit précis (`@<sha>`) plutôt qu'un tag.
 
@@ -39,10 +39,9 @@ match range le certificat de distribution et les profils dans un **dépôt Git p
 - [ ] Créer un dépôt GitHub **privé vide**, ex. `VOTRE_COMPTE/certificates`.
 - [ ] Choisir une **phrase de passe match** (elle chiffre le dépôt, gardez-la dans un gestionnaire de mots de passe).
 - [ ] Créer un **token GitHub fine-grained** avec accès *Contents: Read* au seul dépôt `certificates`.
-- [ ] Sur votre Mac, dans le dossier `ios/` d'une app (une fois par app, pour créer son profil) :
+- [ ] Sur votre Mac, installer fastlane une fois (`brew install fastlane`), puis, depuis n'importe quel dossier (une fois par app, pour créer son profil) :
   ```bash
-  bundle install
-  bundle exec fastlane match appstore \
+  fastlane match appstore \
     --app_identifier com.example.monapp \
     --git_url https://github.com/VOTRE_COMPTE/certificates.git
   ```
@@ -113,14 +112,15 @@ gh secret set ANDROID_KEY_PASSWORD --repo VOTRE_COMPTE/app1
 
 ## Étape 4 : brancher une app
 
-- [ ] Copier le contenu de `templates/` à la racine de l'app ; dans `.github/workflows/release.yml`, adapter `ios-bundle-id` et `android-package-name`.
+- [ ] Copier `templates/.github/workflows/release.yml` dans l'app (même chemin) et adapter `ios-bundle-id` et `android-package-name`. C'est le seul fichier à ajouter (plus la signature Android).
 - [ ] Vérifier que `pubspec.yaml` a bien une ligne `version: x.y.z+n`.
 - [ ] Vérifier que le numéro de build dans `pubspec.yaml` est **≥ au dernier envoyé** sur chaque store (sinon Play/Apple refusent).
 - [ ] Si la branche principale est protégée : autoriser `github-actions[bot]` à pousser, sinon l'étape commit + tag échouera (les apps seront quand même envoyées).
+- [ ] **Si un envoi échoue** : rien n'est committé. Relancez avec le même type de version, elle sera recalculée à l'identique. Si une plateforme a réussi et l'autre échoué, relancez **seulement celle qui a échoué** (`platforms`), sinon le store qui a déjà reçu ce numéro de build le refusera.
 - [ ] Premier essai conseillé : `platforms: android`, piste `internal` ; puis `ios` vers `testflight`.
 
 ## Limites connues
 
-- iOS : une seule cible signée (`Runner`). Une app avec extension (widget, notification service) demande d'ajouter ses bundle ids à `match` et à `update_code_signing_settings`.
+- iOS : une seule cible signée (`Runner`). Une app avec extension (widget, notification service) demande d'adapter `fastlane/Fastfile` du hub (bundle ids dans `match` et `update_code_signing_settings`).
 - Les métadonnées et captures des stores ne sont pas envoyées : seuls les binaires partent.
 - Apple exige Xcode 26 / SDK iOS 26 depuis le 28 avril 2026 : le hub utilise le runner `macos-26` avec la dernière Xcode stable.

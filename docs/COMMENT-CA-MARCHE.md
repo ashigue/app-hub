@@ -1,0 +1,110 @@
+# Comment ça marche : le Ruby et le shell expliqués simplement
+
+Ce dépôt contient trois langages :
+
+- **YAML** (`.github/workflows/release.yml`) : la description des étapes que GitHub exécute. C'est le chef d'orchestre.
+- **Shell / bash** (les blocs `run: |` dans le YAML, et `scripts/set-shared-secrets.sh`) : des commandes de terminal, comme celles que vous tapez sur Mac.
+- **Ruby** (`fastlane/Fastfile`, `Gemfile`) : uniquement parce que **fastlane**, l'outil standard pour parler aux stores, est écrit en Ruby. Vous n'avez pas besoin de savoir programmer en Ruby : le Fastfile est une liste de réglages, pas un programme.
+
+Aucun Ruby ni shell n'est à copier dans vos apps : seul le petit fichier YAML du bouton l'est.
+
+---
+
+## `Gemfile` (Ruby, 4 lignes)
+
+L'équivalent du `pubspec.yaml` pour Ruby. Il dit : « installe fastlane, version 2.x ». Sur la machine GitHub, l'étape `ruby/setup-ruby` le lit et installe fastlane automatiquement (avec cache, donc rapide les fois suivantes).
+
+---
+
+## `fastlane/Fastfile` (Ruby)
+
+Un fichier fastlane se lit comme une recette. Les seules notions Ruby à connaître :
+
+| Ce que vous voyez | Ce que ça veut dire |
+|---|---|
+| `lane :deploy do ... end` | une recette nommée « deploy » ; `do` ouvre, `end` ferme (comme `{ }` en Dart) |
+| `platform :ios do ... end` | les recettes iOS ; idem pour `:android` |
+| `ENV.fetch("X")` | lit la variable d'environnement X ; s'arrête avec une erreur claire si elle manque |
+| `ENV["X"]` | pareil, mais vide sans erreur si elle manque (variable facultative) |
+| `match(type: "appstore", ...)` | appelle l'action fastlane `match` avec des paramètres nommés (comme en Dart) |
+| `bundle_id = ...` | une variable locale |
+| `# ...` | un commentaire |
+
+### Recette Android (`platform :android` → `lane :deploy`)
+
+Une seule action : **`upload_to_play_store`**. Elle prend le fichier `.aab` déjà compilé par Flutter et l'envoie sur la piste choisie (internal, beta, production…) avec la clé du compte de service. Elle n'envoie ni textes de fiche ni captures.
+
+### Recette iOS (`platform :ios` → `lane :deploy`)
+
+Six actions, dans l'ordre :
+
+1. **`setup_ci`** : crée un trousseau (keychain) temporaire sur le Mac de GitHub, pour y ranger le certificat.
+2. **`app_store_connect_api_key`** : se connecte à App Store Connect avec la clé API (fichier `.p8`). Pas de mot de passe ni de code 2FA.
+3. **`match`** : télécharge le certificat de distribution et le profil de l'app depuis votre dépôt `certificates` (chiffré), et les installe. `readonly: true` = le CI ne crée jamais rien, il ne fait que lire.
+4. **`update_code_signing_settings`** : règle le projet Xcode en signature manuelle avec ce profil. Uniquement sur la machine GitHub : rien n'est modifié dans votre dépôt.
+5. **`build_app`** (alias *gym*) : compile avec Xcode et produit le fichier `.ipa` signé.
+6. **`upload_to_testflight`** ou **`upload_to_app_store`** : envoie l'IPA. Version App Store : soumet à la review et publie automatiquement une fois validée.
+
+---
+
+## `.github/workflows/release.yml` (YAML + shell)
+
+Quatre « jobs » (machines) :
+
+```
+version ──┬── android ──┐
+          └── ios ──────┴── release
+```
+
+`android` et `ios` tournent en même temps. `release` ne tourne que si aucun des deux n'a échoué.
+
+### Job `version` : 2 blocs shell
+
+**« Vérifier les options et les secrets »**
+- `one_of` : une petite fonction qui vérifie qu'une option fait partie des valeurs autorisées (ex. `android-track` = internal, alpha, beta ou production).
+- `require` : vérifie que chaque secret nécessaire n'est pas vide. `${!v}` veut dire « la valeur de la variable dont le nom est dans v ».
+- À la fin, s'il y a au moins une erreur, `exit 1` arrête tout **avant** de lancer un build coûteux.
+
+**« Incrémenter la version de pubspec.yaml »**
+- `grep -E '^version:' pubspec.yaml` : trouve la ligne `version: ...`.
+- `sed -E 's/...//'` : enlève `version:`, les espaces et les guillemets, il reste `1.3.2+40`.
+- `[[ "$current" =~ ^([0-9]+)\.([0-9]+)... ]]` : vérifie le format et découpe les morceaux (1, 3, 2, 40) dans `BASH_REMATCH`.
+- `case "$BUMP" in ... esac` : comme un `switch` en Dart, augmente le bon chiffre.
+- `$((build+1))` : un calcul.
+- `git ls-remote --tags` : vérifie que le tag n'existe pas déjà sur GitHub.
+- `>> "$GITHUB_OUTPUT"` : transmet la nouvelle version aux jobs suivants. **Rien n'est encore écrit dans le dépôt.**
+
+### Job `android` : 3 blocs shell
+
+- **« Installer le keystore »** : `base64 --decode` retransforme le secret texte en fichier `.jks` (dans un dossier temporaire de la machine), puis écrit `android/key.properties`, que Gradle lit pour signer.
+- **« Build de l'App Bundle »** : `flutter build appbundle --build-name=1.3.3 --build-number=41`. La version est passée à Flutter directement, sans modifier le fichier.
+- **« Envoi sur Google Play »** : écrit la clé JSON du compte de service dans un fichier temporaire, puis lance `bundle exec fastlane android deploy` (la recette Android ci-dessus). `bundle exec` = « lance fastlane avec la version du Gemfile ».
+- **« Nettoyage »** : `rm -f` efface les fichiers sensibles, même en cas d'échec (`if: always()`). La machine est de toute façon détruite après le job.
+
+### Job `ios` : 2 blocs shell
+
+- **« Build Flutter (sans signature) »** : `flutter build ios --no-codesign ...` prépare le projet (pods, version dans `Generated.xcconfig`) sans signer.
+- **« Signature + envoi »** : `bundle exec fastlane ios deploy` (la recette iOS ci-dessus).
+
+### Job `release` : 1 bloc shell
+
+1. Repart du **commit exact qui a été compilé** (pas d'un commit poussé entre-temps).
+2. `sed -i` remplace la ligne `version:` de `pubspec.yaml` par la nouvelle.
+3. `git commit` + `git tag` : le tag `v1.3.3+41` pointe sur ce qui a réellement été envoyé aux stores. Le tag est poussé en premier.
+4. `git push` sur la branche. Si quelqu'un a poussé pendant le build, `git rebase` rejoue le commit de version par-dessus, puis repousse. Si c'est impossible (branche protégée, conflit), le job l'explique clairement : les apps sont déjà envoyées, il reste juste à corriger la version à la main.
+
+`[skip ci]` dans le message de commit empêche ce commit de relancer d'autres workflows.
+
+---
+
+## `scripts/set-shared-secrets.sh` (shell, à lancer sur votre Mac)
+
+Évite de saisir 8 secrets à la main dans chaque dépôt.
+
+- `set -euo pipefail` : s'arrête à la première erreur (filet de sécurité standard).
+- Vérifie que `secrets.env` et `gh` existent, et que les fichiers `.p8` et `.json` indiqués sont bien là.
+- `set -a; source ./secrets.env; set +a` : charge vos valeurs depuis `secrets.env`.
+- `b64()` : transforme un fichier en texte base64 sur une seule ligne (les secrets GitHub sont du texte).
+- `for repo in "$@"` : pour chaque dépôt passé en argument, `gh secret set` pose les 8 secrets.
+
+`secrets.env` est ignoré par git (`.gitignore`) : ne le committez jamais.
