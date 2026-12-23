@@ -52,6 +52,34 @@ on:
       xcode-version:
         type: string
         default: latest-stable
+      flavor:
+        description: "Flavor Flutter (vide = aucun). iOS : scheme = flavor, configuration = Release-<flavor>"
+        type: string
+        default: ""
+      target:
+        description: "Point d'entrée Dart (vide = lib/main.dart), ex. lib/main_prod.dart"
+        type: string
+        default: ""
+      ios-extensions:
+        description: "Extensions iOS à signer : 'NomCible=bundle.id' séparés par des virgules"
+        type: string
+        default: ""
+      sync-build-number:
+        description: "Lire le dernier numéro de build sur les stores et repartir du plus grand"
+        type: boolean
+        default: true
+      release-notes:
+        description: "Notes de version (vide = générées depuis les commits depuis le dernier tag)"
+        type: string
+        default: ""
+      release-notes-locale:
+        description: "Langue des notes de version, ex. fr-FR, en-US"
+        type: string
+        default: fr-FR
+      ios-testflight-changelog:
+        description: "Envoyer les notes sur TestFlight (attend le traitement Apple : 10-30 min de Mac en plus)"
+        type: boolean
+        default: false
       hub-repository:
         description: "Dépôt du hub où lire fastlane/ (à changer si vous forkez)"
         type: string
@@ -91,6 +119,9 @@ on:
       version:
         description: "Version publiée (ex. 1.4.0+27)"
         value: ${{ jobs.version.outputs.full }}
+      release-notes:
+        description: "Notes de version utilisées"
+        value: ${{ jobs.version.outputs.notes }}
 
 # Par défaut, les jobs ne peuvent que lire le dépôt. Seul le job « release » écrit.
 permissions:
@@ -100,16 +131,19 @@ jobs:
   version:
     name: Vérifications + calcul de la version
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       name: ${{ steps.bump.outputs.name }}
       build: ${{ steps.bump.outputs.build }}
       full: ${{ steps.bump.outputs.full }}
+      notes: ${{ steps.notes.outputs.notes }}
     defaults:
       run:
         working-directory: ${{ inputs.app-path }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tout l'historique + les tags, pour les notes de version
 
       # Échoue en quelques secondes (au lieu de 20 min de build) si une option ou un secret manque.
       - name: Vérifier les options et les secrets
@@ -122,6 +156,7 @@ jobs:
           IOS_DESTINATION: ${{ inputs.ios-destination }}
           IOS_BUNDLE_ID: ${{ inputs.ios-bundle-id }}
           ANDROID_PACKAGE_NAME: ${{ inputs.android-package-name }}
+          IOS_EXTENSIONS: ${{ inputs.ios-extensions }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
@@ -148,6 +183,13 @@ jobs:
           one_of android-track "$ANDROID_TRACK" internal alpha beta production
           one_of android-release-status "$ANDROID_RELEASE_STATUS" completed draft
           one_of ios-destination "$IOS_DESTINATION" testflight appstore
+          if [ -n "$IOS_EXTENSIONS" ]; then
+            IFS=',' read -ra exts <<< "${IOS_EXTENSIONS//$'\n'/,}"
+            for e in "${exts[@]}"; do
+              e="$(echo "$e" | xargs)"; [ -z "$e" ] && continue
+              [[ "$e" =~ ^[A-Za-z0-9_\ -]+=[A-Za-z0-9.-]+$ ]] || fail "ios-extensions : '$e' doit être au format NomCible=bundle.id"
+            done
+          fi
 
           require() { for v in "$@"; do [ -n "${!v:-}" ] || fail "$v manquant (secret ou option du workflow appelant)"; done; }
           if [ "$PLATFORMS" != "ios" ]; then
@@ -159,10 +201,56 @@ jobs:
           [ "$errors" -eq 0 ] || { echo "$errors problème(s), arrêt avant tout build."; exit 1; }
           echo "Options et secrets OK."
 
+      # --- Numéros de build déjà présents sur les stores (évite le refus « build déjà utilisé ») ---
+      - name: Récupérer fastlane/ depuis le hub
+        if: inputs.sync-build-number
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.hub-repository }}
+          ref: ${{ inputs.hub-ref }}
+          path: .app-hub
+
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        if: inputs.sync-build-number
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: .app-hub
+
+      - name: Lire les derniers numéros de build sur les stores
+        id: stores
+        if: inputs.sync-build-number
+        working-directory: .app-hub
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          ANDROID_PACKAGE_NAME: ${{ inputs.android-package-name }}
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          IOS_BUNDLE_ID: ${{ inputs.ios-bundle-id }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          android=0; ios=0
+          if [ "$PLATFORMS" != "ios" ]; then
+            printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play.json"
+            PLAY_JSON_KEY_PATH="$RUNNER_TEMP/play.json" OUTPUT_FILE="$RUNNER_TEMP/android.txt" \
+              bundle exec fastlane android latest_build_number
+            android=$(cat "$RUNNER_TEMP/android.txt")
+            rm -f "$RUNNER_TEMP/play.json"
+          fi
+          if [ "$PLATFORMS" != "android" ]; then
+            OUTPUT_FILE="$RUNNER_TEMP/ios.txt" bundle exec fastlane ios latest_build_number
+            ios=$(cat "$RUNNER_TEMP/ios.txt")
+          fi
+          echo "Dernier build sur Google Play : $android / sur App Store Connect : $ios"
+          echo "max=$(( android > ios ? android : ios ))" >> "$GITHUB_OUTPUT"
+
       - name: Incrémenter la version de pubspec.yaml
         id: bump
         env:
           BUMP: ${{ inputs.bump }}
+          STORE_BUILD: ${{ steps.stores.outputs.max || '0' }}
         run: |
           set -euo pipefail
           # Lit la ligne « version: 1.2.3+45 » (guillemets et espaces retirés)
@@ -178,6 +266,11 @@ jobs:
             patch) patch=$((patch+1)) ;;
             build) ;;
           esac
+          # Le nouveau numéro de build dépasse à la fois pubspec.yaml et ce qui est déjà sur les stores.
+          if [ "$STORE_BUILD" -gt "$build" ]; then
+            echo "Le store a déjà le build $STORE_BUILD (pubspec.yaml : $build) : on repart du store."
+            build=$STORE_BUILD
+          fi
           build=$((build+1))
           new_name="$major.$minor.$patch"
           full="$new_name+$build"
@@ -193,6 +286,26 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "### Nouvelle version : \`$full\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Préparer les notes de version
+        id: notes
+        env:
+          NOTES_INPUT: ${{ inputs.release-notes }}
+          LC_ALL: C.UTF-8
+        run: |
+          set -euo pipefail
+          if [ -n "$NOTES_INPUT" ]; then
+            notes="$NOTES_INPUT"
+          else
+            # Messages des commits depuis le dernier tag de version (hors commits de version).
+            last=$(git tag --list 'v*' --sort=-creatordate | head -n1)
+            notes=$(git log --no-merges --pretty='- %s' ${last:+"$last..HEAD"} | grep -v 'chore(release)' | head -n 15 || true)
+            [ -n "$notes" ] || notes="Corrections et améliorations."
+          fi
+          notes="${notes:0:500}" # limite de Google Play
+          delim="EOF_$(openssl rand -hex 8)"
+          { echo "notes<<$delim"; printf '%s\n' "$notes"; echo "$delim"; } >> "$GITHUB_OUTPUT"
+          { echo "### Notes de version"; echo; printf '%s\n' "$notes"; } >> "$GITHUB_STEP_SUMMARY"
+
   android:
     name: Android -> Google Play (${{ inputs.android-track }})
     needs: version
@@ -203,22 +316,22 @@ jobs:
       run:
         working-directory: ${{ inputs.app-path }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Récupérer fastlane/ depuis le hub
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.hub-repository }}
           ref: ${{ inputs.hub-ref }}
           path: .app-hub
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ inputs.flutter-version }}
@@ -241,27 +354,41 @@ jobs:
           } > android/key.properties
 
       - name: Build de l'App Bundle
+        id: aab
         env:
           BUILD_NAME: ${{ needs.version.outputs.name }}
           BUILD_NUMBER: ${{ needs.version.outputs.build }}
+          FLAVOR: ${{ inputs.flavor }}
+          TARGET: ${{ inputs.target }}
         run: |
+          set -euo pipefail
+          args=(--release --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
+          [ -n "$FLAVOR" ] && args+=(--flavor "$FLAVOR")
+          [ -n "$TARGET" ] && args+=(--target "$TARGET")
           flutter pub get
-          flutter build appbundle --release --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+          flutter build appbundle "${args[@]}"
+          # Le nom du fichier dépend du flavor : on le cherche plutôt que de le deviner.
+          aab=$(find "$PWD/build/app/outputs/bundle" -name '*.aab' -newer pubspec.yaml | head -n1)
+          [ -n "$aab" ] || { echo "::error::Aucun .aab produit"; exit 1; }
+          echo "path=$aab" >> "$GITHUB_OUTPUT"
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
-          working-directory: ${{ inputs.app-path }}/.app-hub
+          working-directory: .app-hub
 
       - name: Envoi sur Google Play (fastlane)
-        working-directory: ${{ inputs.app-path }}/.app-hub
+        working-directory: .app-hub
         env:
           PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           ANDROID_PACKAGE_NAME: ${{ inputs.android-package-name }}
           PLAY_TRACK: ${{ inputs.android-track }}
           PLAY_RELEASE_STATUS: ${{ inputs.android-release-status }}
-          AAB_PATH: ${{ github.workspace }}/${{ inputs.app-path }}/build/app/outputs/bundle/release/app-release.aab
+          AAB_PATH: ${{ steps.aab.outputs.path }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build }}
+          RELEASE_NOTES: ${{ needs.version.outputs.notes }}
+          RELEASE_NOTES_LOCALE: ${{ inputs.release-notes-locale }}
         run: |
           set -euo pipefail
           printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play.json"
@@ -282,20 +409,20 @@ jobs:
       run:
         working-directory: ${{ inputs.app-path }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Récupérer fastlane/ depuis le hub
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.hub-repository }}
           ref: ${{ inputs.hub-ref }}
           path: .app-hub
 
-      - uses: maxim-lobanov/setup-xcode@v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: ${{ inputs.xcode-version }}
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ inputs.flutter-version }}
@@ -305,18 +432,24 @@ jobs:
         env:
           BUILD_NAME: ${{ needs.version.outputs.name }}
           BUILD_NUMBER: ${{ needs.version.outputs.build }}
+          FLAVOR: ${{ inputs.flavor }}
+          TARGET: ${{ inputs.target }}
         run: |
+          set -euo pipefail
+          args=(--release --no-codesign --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
+          [ -n "$FLAVOR" ] && args+=(--flavor "$FLAVOR")
+          [ -n "$TARGET" ] && args+=(--target "$TARGET")
           flutter pub get
-          flutter build ios --release --no-codesign --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+          flutter build ios "${args[@]}"
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
-          working-directory: ${{ inputs.app-path }}/.app-hub
+          working-directory: .app-hub
 
       - name: Signature + envoi App Store Connect (fastlane)
-        working-directory: ${{ inputs.app-path }}/.app-hub
+        working-directory: .app-hub
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -328,6 +461,12 @@ jobs:
           IOS_BUNDLE_ID: ${{ inputs.ios-bundle-id }}
           IOS_DESTINATION: ${{ inputs.ios-destination }}
           APP_IOS_DIR: ${{ github.workspace }}/${{ inputs.app-path }}/ios
+          IOS_SCHEME: ${{ inputs.flavor || 'Runner' }}
+          IOS_CONFIGURATION: ${{ inputs.flavor && format('Release-{0}', inputs.flavor) || 'Release' }}
+          IOS_EXTENSIONS: ${{ inputs.ios-extensions }}
+          RELEASE_NOTES: ${{ needs.version.outputs.notes }}
+          RELEASE_NOTES_LOCALE: ${{ inputs.release-notes-locale }}
+          TESTFLIGHT_CHANGELOG: ${{ inputs.ios-testflight-changelog }}
         run: bundle exec fastlane ios deploy
 
   release:
@@ -344,7 +483,7 @@ jobs:
         working-directory: ${{ inputs.app-path }}
     steps:
       # On repart du commit exact qui a été compilé (pas du dernier commit de la branche).
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0

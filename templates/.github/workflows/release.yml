@@ -27,6 +27,10 @@ on:
         type: choice
         options: [testflight, appstore]
         default: testflight
+      release-notes:
+        description: "Notes de version (vide = générées depuis les commits)"
+        type: string
+        default: ""
 
 # Une seule publication à la fois par app
 concurrency:
@@ -44,10 +48,17 @@ jobs:
       platforms: ${{ inputs.platforms }}
       android-track: ${{ inputs.android-track }}
       ios-destination: ${{ inputs.ios-destination }}
+      release-notes: ${{ inputs.release-notes }}
       ios-bundle-id: com.example.monapp          # <-- à adapter
       android-package-name: com.example.monapp   # <-- à adapter
       # android-release-status: draft           # tant que l'app n'a jamais été publiée sur Play
       # app-path: apps/mon_app                  # si l'app n'est pas à la racine du dépôt
+      # release-notes-locale: en-US             # langue des notes (fr-FR par défaut)
+      # flavor: prod                            # si l'app utilise des flavors
+      # target: lib/main_prod.dart              # point d'entrée Dart si ce n'est pas lib/main.dart
+      # ios-extensions: "MonWidget=com.example.monapp.widget"  # extensions iOS à signer
+      # ios-testflight-changelog: true          # notes sur TestFlight (10-30 min de Mac en plus)
+      # sync-build-number: false                # ne pas lire les numéros de build sur les stores
       # Si vous forkez le hub : changez 'uses:' ci-dessus ET ces deux lignes
       # hub-repository: VOTRE_COMPTE/app-hub
       # hub-ref: v1

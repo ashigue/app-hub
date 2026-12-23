@@ -1,57 +1,142 @@
 # Fastfile du hub — utilisé par TOUTES les apps, rien à copier dans les apps.
 #
 # fastlane est un outil (écrit en Ruby) qui sait parler à App Store Connect et à Google Play.
-# Ce fichier décrit deux « lanes » (des recettes) :
-#   - android deploy : envoie l'App Bundle déjà compilé sur Google Play
-#   - ios deploy     : signe l'app iOS, fabrique l'IPA et l'envoie sur TestFlight ou l'App Store
+# Ce fichier décrit des « lanes » (des recettes) :
+#   - android latest_build_number : lit le plus grand numéro de build déjà envoyé sur Google Play
+#   - android deploy              : envoie l'App Bundle déjà compilé sur Google Play
+#   - ios latest_build_number     : lit le dernier numéro de build envoyé sur App Store Connect
+#   - ios deploy                  : signe l'app iOS, fabrique l'IPA et l'envoie sur TestFlight ou l'App Store
 #
 # Toutes les valeurs viennent de variables d'environnement posées par le workflow
 # (.github/workflows/release.yml). ENV.fetch("X") lit la variable X et arrête tout
-# avec un message clair si elle est absente.
+# avec un message clair si elle est absente ; ENV["X"] la lit sans erreur si elle manque.
+# Voir docs/COMMENT-CA-MARCHE.md pour une explication pas à pas.
 
 default_platform(:ios)
 
+# Petites fonctions réutilisées plus bas -------------------------------------------------
+
+# Notes de version préparées par le workflow (texte vide si aucune).
+def release_notes
+  ENV.fetch("RELEASE_NOTES", "").strip
+end
+
+# Langue des notes de version, ex. "fr-FR".
+def notes_locale
+  ENV.fetch("RELEASE_NOTES_LOCALE", "fr-FR")
+end
+
+# Écrit un résultat dans le fichier indiqué par le workflow (lu ensuite par le shell).
+def write_output(value)
+  File.write(ENV.fetch("OUTPUT_FILE"), value.to_s)
+end
+
+# Connexion à App Store Connect par clé API (pas de mot de passe, pas de 2FA).
+def asc_api_key
+  app_store_connect_api_key(
+    key_id: ENV.fetch("ASC_KEY_ID"),
+    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+    key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
+    is_key_content_base64: true
+  )
+end
+
+# Extensions iOS (widget, notifications…) : "NomCible=bundle.id" séparés par virgules ou retours à la ligne.
+# Renvoie par exemple { "MonWidget" => "com.example.app.widget" }.
+def ios_extensions
+  ENV.fetch("IOS_EXTENSIONS", "").split(/[,\n]/).map(&:strip).reject(&:empty?).to_h do |pair|
+    target, bundle = pair.split("=", 2).map(&:strip)
+    UI.user_error!("ios-extensions : '#{pair}' doit être au format NomCible=bundle.id") if bundle.to_s.empty?
+    [target, bundle]
+  end
+end
+
+# Android -------------------------------------------------------------------------------
+
 platform :android do
+  desc "Écrit dans OUTPUT_FILE le plus grand versionCode présent sur Google Play (0 si aucun)"
+  lane :latest_build_number do
+    codes = %w[internal alpha beta production].flat_map do |track|
+      google_play_track_version_codes(
+        package_name: ENV.fetch("ANDROID_PACKAGE_NAME"),
+        json_key: ENV.fetch("PLAY_JSON_KEY_PATH"),
+        track: track
+      )
+    rescue StandardError => e
+      UI.important("Piste #{track} ignorée : #{e.message}")
+      []
+    end
+    write_output(codes.map(&:to_i).max || 0)
+  end
+
   desc "Envoie l'App Bundle déjà compilé sur Google Play"
   lane :deploy do
-    upload_to_play_store(
+    options = {
       package_name: ENV.fetch("ANDROID_PACKAGE_NAME"),
       json_key: ENV.fetch("PLAY_JSON_KEY_PATH"),
       aab: ENV.fetch("AAB_PATH"),
       track: ENV.fetch("PLAY_TRACK"),
       release_status: ENV.fetch("PLAY_RELEASE_STATUS"),
-      # On n'envoie que le binaire : ni textes de fiche, ni captures d'écran.
+      # On n'envoie ni textes de fiche ni captures d'écran : seulement le binaire (+ notes de version).
       skip_upload_metadata: true,
-      skip_upload_changelogs: true,
       skip_upload_images: true,
-      skip_upload_screenshots: true
-    )
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: true
+    }
+
+    unless release_notes.empty?
+      # Google Play lit les notes dans <dossier>/<langue>/changelogs/<versionCode>.txt
+      dir = File.join(ENV.fetch("RUNNER_TEMP", Dir.tmpdir), "play-metadata")
+      changelogs = File.join(dir, notes_locale, "changelogs")
+      FileUtils.mkdir_p(changelogs)
+      File.write(File.join(changelogs, "#{ENV.fetch('BUILD_NUMBER')}.txt"), release_notes[0, 500])
+      options[:metadata_path] = dir
+      options[:skip_upload_changelogs] = false
+    end
+
+    upload_to_play_store(options)
   end
 end
 
+# iOS -----------------------------------------------------------------------------------
+
 platform :ios do
+  desc "Écrit dans OUTPUT_FILE le dernier numéro de build sur App Store Connect (0 si aucun)"
+  lane :latest_build_number do
+    number = begin
+      latest_testflight_build_number(
+        api_key: asc_api_key,
+        app_identifier: ENV.fetch("IOS_BUNDLE_ID"),
+        initial_build_number: 0
+      )
+    rescue StandardError => e
+      UI.important("Numéro de build iOS illisible : #{e.message}")
+      0
+    end
+    write_output(number.to_s.split(".").last.to_i)
+  end
+
   desc "Signe avec match, compile l'IPA et l'envoie sur TestFlight ou l'App Store"
   lane :deploy do
-    bundle_id = ENV.fetch("IOS_BUNDLE_ID")
-    team_id   = ENV.fetch("APPLE_TEAM_ID")
-    ios_dir   = ENV.fetch("APP_IOS_DIR") # dossier ios/ de l'app (chemin absolu)
+    bundle_id  = ENV.fetch("IOS_BUNDLE_ID")
+    team_id    = ENV.fetch("APPLE_TEAM_ID")
+    ios_dir    = ENV.fetch("APP_IOS_DIR")         # dossier ios/ de l'app (chemin absolu)
+    scheme     = ENV.fetch("IOS_SCHEME", "Runner") # = nom du flavor si l'app en a
+    build_conf = ENV.fetch("IOS_CONFIGURATION", "Release")
+
+    # Toutes les cibles à signer : l'app (Runner) + ses éventuelles extensions.
+    targets = { "Runner" => bundle_id }.merge(ios_extensions)
 
     # Crée un trousseau (keychain) temporaire sur la machine GitHub.
     setup_ci
 
-    # Connexion à App Store Connect par clé API (pas de mot de passe, pas de 2FA).
-    api_key = app_store_connect_api_key(
-      key_id: ENV.fetch("ASC_KEY_ID"),
-      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
-      key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
-      is_key_content_base64: true
-    )
+    api_key = asc_api_key
 
-    # Récupère le certificat et le profil de distribution depuis le dépôt match (lecture seule :
+    # Récupère certificat + profils de distribution depuis le dépôt match (lecture seule :
     # le CI ne crée jamais de certificat). MATCH_PASSWORD est lu automatiquement.
     match(
       type: "appstore",
-      app_identifier: bundle_id,
+      app_identifier: targets.values,
       team_id: team_id,
       git_url: ENV.fetch("MATCH_GIT_URL"),
       git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
@@ -59,50 +144,62 @@ platform :ios do
       readonly: true
     )
 
-    # match écrit le nom du profil dans cette variable.
-    profile_name = ENV.fetch("sigh_#{bundle_id}_appstore_profile-name")
-
-    # Passe le projet Xcode en signature manuelle avec ce profil (sur la machine CI seulement,
-    # rien n'est committé).
-    update_code_signing_settings(
-      path: File.join(ios_dir, "Runner.xcodeproj"),
-      use_automatic_signing: false,
-      team_id: team_id,
-      targets: ["Runner"],
-      bundle_identifier: bundle_id,
-      code_sign_identity: "Apple Distribution",
-      profile_name: profile_name
-    )
+    # Pour chaque cible : signature manuelle avec le profil que match vient d'installer
+    # (sur la machine CI seulement, rien n'est committé).
+    profiles = {}
+    targets.each do |target, identifier|
+      profile = ENV.fetch("sigh_#{identifier}_appstore_profile-name")
+      profiles[identifier] = profile
+      update_code_signing_settings(
+        path: File.join(ios_dir, "Runner.xcodeproj"),
+        use_automatic_signing: false,
+        team_id: team_id,
+        targets: [target],
+        build_configurations: [build_conf],
+        bundle_identifier: identifier,
+        code_sign_identity: "Apple Distribution",
+        profile_name: profile
+      )
+    end
 
     # Compile et exporte l'IPA. La version vient de Generated.xcconfig,
     # écrit juste avant par `flutter build ios --build-name/--build-number`.
     build_app(
       workspace: File.join(ios_dir, "Runner.xcworkspace"),
-      scheme: "Runner",
-      configuration: "Release",
+      scheme: scheme,
+      configuration: build_conf,
       export_method: "app-store",
-      export_options: { provisioningProfiles: { bundle_id => profile_name } },
+      export_options: { provisioningProfiles: profiles },
       output_directory: File.join(ios_dir, "build"),
       clean: false
     )
 
     if ENV.fetch("IOS_DESTINATION") == "appstore"
-      # Envoie le build ET le soumet à la review ; publication automatique après validation.
+      # Envoie le build, remplit « Nouveautés » et soumet à la review ;
+      # publication automatique après validation.
+      notes = release_notes.empty? ? "Corrections et améliorations." : release_notes
+      metadata_dir = File.join(ENV.fetch("RUNNER_TEMP", Dir.tmpdir), "asc-metadata")
+      FileUtils.mkdir_p(metadata_dir)
       upload_to_app_store(
         api_key: api_key,
         force: true,
-        skip_metadata: true,
         skip_screenshots: true,
+        # Seules les notes de version sont envoyées (dossier de métadonnées vide).
+        metadata_path: metadata_dir,
+        release_notes: { notes_locale => notes[0, 4000] },
         submit_for_review: true,
         automatic_release: true,
         run_precheck_before_submit: false,
         submission_information: { add_id_info_uses_idfa: false }
       )
     else
-      # TestFlight : on n'attend pas la fin du traitement Apple (10-30 min) pour libérer la machine.
+      # Apple n'accepte la note TestFlight qu'après le traitement du build (10 à 30 min de Mac en plus).
+      # D'où l'option ios-testflight-changelog, désactivée par défaut.
+      with_changelog = ENV["TESTFLIGHT_CHANGELOG"] == "true" && !release_notes.empty?
       upload_to_testflight(
         api_key: api_key,
-        skip_waiting_for_build_processing: true
+        changelog: with_changelog ? release_notes[0, 4000] : nil,
+        skip_waiting_for_build_processing: !with_changelog
       )
     end
   end

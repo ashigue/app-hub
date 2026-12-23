@@ -64,6 +64,7 @@ match range le certificat de distribution et les profils dans un **dépôt Git p
 - [ ] **IAM → Comptes de service → Créer** → puis **Clés → Ajouter une clé → JSON** (fichier téléchargé).
 - [ ] Play Console → **Utilisateurs et autorisations → Inviter un utilisateur** → l'e-mail du compte de service → donner l'accès aux apps (au minimum « Publier des versions » sur les pistes de test et de production).
 - [ ] Les droits peuvent mettre jusqu'à 24 h à être actifs.
+- [ ] Le hub lit aussi le dernier numéro de build sur chaque piste : le compte de service doit pouvoir **voir les informations de l'app** (inclus dans les droits de publication).
 
 | Secret | Valeur |
 |---|---|
@@ -114,13 +115,13 @@ gh secret set ANDROID_KEY_PASSWORD --repo VOTRE_COMPTE/app1
 
 - [ ] Copier `templates/.github/workflows/release.yml` dans l'app (même chemin) et adapter `ios-bundle-id` et `android-package-name`. C'est le seul fichier à ajouter (plus la signature Android).
 - [ ] Vérifier que `pubspec.yaml` a bien une ligne `version: x.y.z+n`.
-- [ ] Vérifier que le numéro de build dans `pubspec.yaml` est **≥ au dernier envoyé** sur chaque store (sinon Play/Apple refusent).
+- [ ] Le hub repart automatiquement du plus grand numéro de build déjà présent sur les stores (`sync-build-number`, activé par défaut).
 - [ ] Si la branche principale est protégée : autoriser `github-actions[bot]` à pousser, sinon l'étape commit + tag échouera (les apps seront quand même envoyées).
-- [ ] **Si un envoi échoue** : rien n'est committé. Relancez avec le même type de version, elle sera recalculée à l'identique. Si une plateforme a réussi et l'autre échoué, relancez **seulement celle qui a échoué** (`platforms`), sinon le store qui a déjà reçu ce numéro de build le refusera.
+- [ ] **Si un envoi échoue** : rien n'est committé. Relancez avec le même type de version. Si une plateforme a réussi et l'autre échoué, relancez **seulement celle qui a échoué** (`platforms`) pour ne pas publier deux fois. Le numéro de build repartira de toute façon au-dessus de ce que les stores ont déjà reçu.
 - [ ] Premier essai conseillé : `platforms: android`, piste `internal` ; puis `ios` vers `testflight`.
 
 ## Limites connues
 
-- iOS : une seule cible signée (`Runner`). Une app avec extension (widget, notification service) demande d'adapter `fastlane/Fastfile` du hub (bundle ids dans `match` et `update_code_signing_settings`).
+- iOS avec extension (widget, notification service) : créez son profil avec match (`--app_identifier com.example.monapp,com.example.monapp.widget`) et déclarez-la dans `ios-extensions`.
 - Les métadonnées et captures des stores ne sont pas envoyées : seuls les binaires partent.
 - Apple exige Xcode 26 / SDK iOS 26 depuis le 28 avril 2026 : le hub utilise le runner `macos-26` avec la dernière Xcode stable.
