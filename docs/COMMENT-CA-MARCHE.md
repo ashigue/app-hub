@@ -53,7 +53,17 @@ Une seule action : **`upload_to_play_store`**. Elle prend le fichier `.aab` déj
 
 S'il y a des notes de version, la recette crée d'abord le fichier que Google Play attend (`<langue>/changelogs/<numéro de build>.txt`) dans un dossier temporaire, puis active l'envoi des notes.
 
-### Recette iOS (`platform :ios` → `lane :deploy`)
+### Recettes iOS (`signing`, `upload_ipa`, `deploy`)
+
+La recette iOS est coupée en trois pour servir aussi aux apps Shorebird :
+
+- **`signing`** = étapes 1 à 4 ci-dessous. Si demandé, elle écrit aussi un `ExportOptions.plist` (le fichier qui dit à Xcode quel profil utiliser), dont `shorebird release ios` a besoin.
+- **`upload_ipa`** = étape 6 : envoie une `.ipa` déjà prête.
+- **`deploy`** = `signing` + étape 5 (compilation Xcode) + `upload_ipa`. Utilisée sans Shorebird.
+
+Avec Shorebird, le workflow enchaîne `signing` → `shorebird release ios` (qui compile et signe l'IPA) → `upload_ipa`.
+
+Le détail des étapes :
 
 Six actions, dans l'ordre :
 
@@ -110,14 +120,15 @@ version ──┬── android ──┐
 ### Job `android` : 3 blocs shell
 
 - **« Installer le keystore »** : `base64 --decode` retransforme le secret texte en fichier `.jks` (dans un dossier temporaire de la machine), puis écrit `android/key.properties`, que Gradle lit pour signer.
-- **« Build de l'App Bundle »** : `flutter build appbundle --build-name=1.3.3 --build-number=41` (+ `--flavor` et `--target` si renseignés). `args=(...)` est une liste d'arguments à laquelle on ajoute les options facultatives avec `args+=(...)`. La version est passée à Flutter directement, sans modifier le fichier. Comme le nom du `.aab` dépend du flavor, `find` le cherche dans le dossier de sortie.
+- **« Build de l'App Bundle »** (ou `shorebird release android` avec les mêmes options si `shorebird: true`) : `flutter build appbundle --build-name=1.3.3 --build-number=41` (+ `--flavor` et `--target` si renseignés). `args=(...)` est une liste d'arguments à laquelle on ajoute les options facultatives avec `args+=(...)`. La version est passée à Flutter directement, sans modifier le fichier. Comme le nom du `.aab` dépend du flavor, `find` le cherche dans le dossier de sortie.
 - **« Envoi sur Google Play »** : écrit la clé JSON du compte de service dans un fichier temporaire, puis lance `bundle exec fastlane android deploy` (la recette Android ci-dessus). `bundle exec` = « lance fastlane avec la version du Gemfile ».
 - **« Nettoyage »** : `rm -f` efface les fichiers sensibles, même en cas d'échec (`if: always()`). La machine est de toute façon détruite après le job.
 
-### Job `ios` : 2 blocs shell
+### Job `ios` : 2 ou 3 blocs shell
 
 - **« Build Flutter (sans signature) »** : `flutter build ios --no-codesign ...` (+ `--flavor` / `--target`) prépare le projet (pods, version dans `Generated.xcconfig`) sans signer.
-- **« Signature + envoi »** : `bundle exec fastlane ios deploy` (la recette iOS ci-dessus).
+- **« Signature + build Xcode + envoi »** : `bundle exec fastlane ios deploy` (sans Shorebird).
+- **Avec Shorebird** : `fastlane ios signing`, puis **« Release Shorebird »** lance `shorebird release ios --export-options-plist=...` et retrouve l'IPA avec `find`, puis `fastlane ios upload_ipa`.
 
 ### Job `release` : 1 bloc shell
 

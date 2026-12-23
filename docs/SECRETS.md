@@ -91,6 +91,21 @@ keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -vali
 
 ---
 
+## Étape 2 bis : Shorebird (seulement si l'app utilise le code push) — 1 secret
+
+Si vos apps utilisent [Shorebird](https://shorebird.dev), la version envoyée aux stores doit être créée par `shorebird release`, sinon vos futurs patchs ne pourront pas la cibler. Avec `shorebird: true`, le hub s'en charge.
+
+- [ ] Console Shorebird → **Account → API Keys → Create API Key** (ou un compte de service, plus robuste pour un CI partagé). La clé n'est affichée qu'une fois.
+- [ ] Dans le workflow appelant : `shorebird: true` et `flutter-version:` égale à la version de Flutter que vous utilisez avec Shorebird.
+
+| Secret | Valeur |
+|---|---|
+| `SHOREBIRD_TOKEN` | la clé API Shorebird |
+
+Les anciens jetons `shorebird login:ci` ne fonctionnent plus depuis le 1er octobre 2026.
+
+---
+
 ## Étape 3 : ajouter les secrets
 
 **Le plus rapide (8 secrets communs, toutes les apps d'un coup)** : remplissez `secrets.env` comme indiqué en tête de `scripts/set-shared-secrets.sh`, puis :

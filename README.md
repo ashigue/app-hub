@@ -8,7 +8,7 @@ Un bouton **« Publier »** dans l'onglet *Actions* de chaque app. Il :
 2. compile et envoie **en parallèle** :
    - **Android** : App Bundle signé → Google Play (piste `internal`, `alpha`, `beta` ou `production`) ;
    - **iOS** : IPA signée avec *match* → **TestFlight** ou **App Store** (envoi en review) ;
-   - avec des **notes de version** (saisies ou générées depuis les commits), les **flavors** et les **extensions iOS** ;
+   - avec des **notes de version** (saisies ou générées depuis les commits), les **flavors**, les **extensions iOS** et **Shorebird** (code push) ;
 3. **seulement si tout a réussi**, committe le nouveau `pubspec.yaml` et pose le tag `v1.3.3+41`.
 
 Avant tout build, le hub vérifie les options et la présence des secrets : une erreur de configuration échoue en quelques secondes, pas après 20 minutes de compilation. Si un envoi échoue, rien n'est committé : vous corrigez et relancez. Le tag pointe sur le commit exact qui a été compilé.
@@ -81,6 +81,7 @@ Conseil pour le premier essai : `platforms: android` + piste `internal`, puis `i
 | `flavor` | — | flavor Flutter ; iOS : scheme = flavor, configuration `Release-<flavor>` |
 | `target` | `lib/main.dart` | point d'entrée Dart, ex. `lib/main_prod.dart` |
 | `ios-extensions` | — | `NomCible=bundle.id`, séparés par des virgules (widget, notifications…) |
+| `shorebird` | `false` | crée la release avec `shorebird release` pour pouvoir envoyer des patchs ensuite (secret `SHOREBIRD_TOKEN`) |
 | `sync-build-number` | `true` | lit le dernier numéro de build sur Google Play et App Store Connect |
 | `release-notes` | générées | texte libre ; vide = messages des commits depuis le dernier tag |
 | `release-notes-locale` | `fr-FR` | langue des notes |

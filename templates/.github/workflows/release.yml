@@ -58,6 +58,8 @@ jobs:
       # target: lib/main_prod.dart              # point d'entrée Dart si ce n'est pas lib/main.dart
       # ios-extensions: "MonWidget=com.example.monapp.widget"  # extensions iOS à signer
       # ios-testflight-changelog: true          # notes sur TestFlight (10-30 min de Mac en plus)
+      # shorebird: true                         # si l'app utilise Shorebird (code push)
+      # flutter-version: 3.38.0                 # avec Shorebird, la même version que vos patchs
       # sync-build-number: false                # ne pas lire les numéros de build sur les stores
       # Si vous forkez le hub : changez 'uses:' ci-dessus ET ces deux lignes
       # hub-repository: VOTRE_COMPTE/app-hub
@@ -75,3 +77,4 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}   # seulement avec shorebird: true
