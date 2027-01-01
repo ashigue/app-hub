@@ -222,7 +222,7 @@ jobs:
           ref: ${{ inputs.hub-ref }}
           path: .app-hub
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         if: inputs.sync-build-number
         with:
           ruby-version: "3.3"
@@ -399,7 +399,7 @@ jobs:
           [ -n "$aab" ] || { echo "::error::Aucun .aab produit"; exit 1; }
           echo "path=$aab" >> "$GITHUB_OUTPUT"
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
@@ -476,7 +476,7 @@ jobs:
           flutter pub get
           flutter build ios "${args[@]}"
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
